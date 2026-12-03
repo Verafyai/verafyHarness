@@ -14,6 +14,10 @@
  *                                             client's endpoints (read only, no keys)
  *   verafy confirm solana <signature> [--config file]
  *                                             confirm a transaction landed, through the outbox
+ *   verafy lean check <artifact-dir> [--spec <hash>] [--json]
+ *                                             check a spec, implementation and proof (GFVC
+ *                                             format) with the Lean kernel and audit its axioms;
+ *                                             --spec pins the spec a ratification approved
  *   verafy harness commit-model <harness-id> <commitment> [--config file]
  *                                             publish a prover's model commitment (64 hex, such
  *                                             as FlashProve's commitment ID) on the harness card;
@@ -47,7 +51,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const CHAIN = chainPaths(ROOT)
 const args = process.argv.slice(2)
 const flag = f => args.includes(f)
-const VALUE_FLAGS = ['--config', '--env', '--plans', '--chain', '--rpc', '--program', '--payer', '--target', '--family', '--model', '--kind', '--nodes', '--id', '--public-url', '--region', '--plan', '--ref', '--port', '--misbehave']
+const VALUE_FLAGS = ['--config', '--env', '--plans', '--chain', '--rpc', '--program', '--payer', '--target', '--family', '--model', '--kind', '--nodes', '--id', '--public-url', '--region', '--plan', '--ref', '--port', '--misbehave', '--spec']
 const positional = args.filter((a, i) => !a.startsWith('--') && !VALUE_FLAGS.includes(args[i - 1]))
 const value = f => { const i = args.indexOf(f); return i >= 0 ? args[i + 1] : undefined }
 const [cmd, file, ...rest] = positional
@@ -112,6 +116,8 @@ async function doctor() {
   console.log(`${major >= 22 ? 'ok  ' : 'FAIL'} node ${process.versions.node} (need 22 or later)`)
   const families = new Set(config.pool.map(h => h.family))
   console.log(`ok   pool: ${config.pool.length} harnesses across ${families.size} families`)
+  const { findLean } = await import('../packages/lean/src/index.js')
+  console.log(findLean() ? `ok   lean kernel: ${findLean()}` : 'skip lean kernel: not installed (optional; install elan for `verafy lean check`)')
   if (!flag('--live')) { console.log('skip model checks (add --live to call each model once)'); return }
   for (const h of config.pool) {
     const t = Date.now()
@@ -123,6 +129,29 @@ async function doctor() {
       process.exitCode = 1
     }
   }
+}
+
+/**
+ * `verafy lean check <dir>`: run the Lean kernel over a GFVC artifact. The kernel
+ * is generic; the artifact (spec, impl, proof) is what changes per application.
+ */
+async function leanCommand() {
+  const { checkArtifact, loadArtifact, kernelRecord } = await import('../packages/lean/src/index.js')
+  if (file !== 'check' || !rest[0]) {
+    console.log('usage: verafy lean check <artifact-dir> [--spec <hash>] [--json]')
+    process.exitCode = 2
+    return
+  }
+  const r = checkArtifact(loadArtifact(resolve(rest[0])), { expectSpec: value('--spec') })
+  if (flag('--json')) { const { output, ...rest2 } = r; console.log(JSON.stringify({ ...rest2, record: kernelRecord(r).hash }, null, 2)) } else {
+    if (!r.configured) console.log(r.errors[0])
+    else {
+      for (const [name, ax] of Object.entries(r.axioms)) console.log(`${name}: ${ax.join(', ') || 'no axioms'}`)
+      for (const e of r.errors) console.log(`REJECTED: ${e}`)
+      console.log(`${r.ok ? 'ok' : 'failed'}  spec ${short(r.hashes?.spec ?? '')}  ${r.toolchain ?? ''}  ${r.ms ?? '-'} ms`)
+    }
+  }
+  process.exitCode = r.ok ? 0 : r.configured ? 1 : 2
 }
 
 /** The light client from config, loaded only when the config has a `lightclient` block. */
@@ -324,8 +353,9 @@ async function main() {
   if (cmd === 'up') return upCommand()
   if (cmd === 'packed') return packedCommand()
   if (cmd === 'testnet') return testnetCommand()
+  if (cmd === 'lean') return leanCommand()
   if (cmd !== 'run' || !file) {
-    console.log('usage: verafy up [--ui] | verafy harness serve [--env file] [--mock] | verafy harness register --registry <program> --identity <pem> --operator <keypair> --endpoint <url> --family <f> --model <m> | verafy discover --registry <program> [--rpc url] | verafy run <asc.json> [--live] [--json] [--config file] | verafy seal <asc.json> <juror-dir...> | verafy doctor [--live] [--config file] | verafy validate <asc.json> | verafy pin <asc.json> | verafy chain | verafy read solana <slot|genesis|account <pubkey>> --config file | verafy confirm solana <signature> --config file')
+    console.log('usage: verafy up [--ui] | verafy harness serve [--env file] [--mock] | verafy harness register --registry <program> --identity <pem> --operator <keypair> --endpoint <url> --family <f> --model <m> | verafy discover --registry <program> [--rpc url] | verafy run <asc.json> [--live] [--json] [--config file] | verafy seal <asc.json> <juror-dir...> | verafy doctor [--live] [--config file] | verafy validate <asc.json> | verafy pin <asc.json> | verafy chain | verafy lean check <artifact-dir> [--spec hash] | verafy read solana <slot|genesis|account <pubkey>> --config file | verafy confirm solana <signature> --config file')
     process.exitCode = 2
     return
   }

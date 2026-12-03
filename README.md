@@ -54,6 +54,7 @@ Verafy Harness does two things.
 - [No coin: payments and the payment router](#no-coin-payments-and-the-payment-router)
 - [Who pays, who earns](#who-pays-who-earns)
 - [Where the words live](#where-the-words-live)
+- [A Lean verification kernel](#a-lean-verification-kernel)
 - [Swapping the AI](#swapping-the-ai)
 - [Running inside DeepSeek Harness](#running-inside-deepseek-harness)
 - [Networks of harnesses](#networks-of-harnesses)
@@ -82,6 +83,7 @@ Verafy Harness does two things.
 | TinySVM phase 1: exact settlement next to the AI. LiteSVM 0.18.2 as a sidecar running sBPF programs (escrow, bond, ledger, and exit programs for graded insurance, ranked prizes and milestone escrow); an optional `exitProgram` per exit with bounded params; runtime.js and TinySVM side by side, disagreement a fault | Works locally with scripted juries; runtime.js stays the default, and TinySVM needs Rex to become it | `packages/tinysvm`, `packages/core/test/exitprogram.test.js`, `packages/tinysvm/test/tinysvm.test.js` |
 | Research demo (Part H): svmLLM as an optional third settlement runtime. The five integer programs, hand-written in svmLLM's reduced sBPF, run on hand-built transformer weights and agree with runtime.js and TinySVM (faults 0 over 1,500 random calls, measured Nov 6, 2026); one settlement proved with the mock prover only | Demo. The jury pay rule is not covered (doubles). No real proof; the success criterion, a settlement proof cheaper than the judgment proof, is untested | `packages/tinysvm/src/svmllm.js`, `packages/tinysvm/scripts/svmllm-proof.mjs`, `packages/tinysvm/README.md` |
 | Proving (L2) end to end with a mock prover: commit, reveal, then a proof hash per counted vote before a proof deadline; a missing or failed proof drops the vote, re-measures agreement against the bar (escalating below it) and records a fault against the bond; proving never blocks the commit. Prover and Verifier interfaces with mock, DeepProve and FlashProve adapters (subprocess or HTTP), map-then-reduce splitting of long contracts, prover batches, proving as a service through the API router | Works with the mock prover, which is not a proof of inference. The DeepProve and FlashProve adapters are tested against a stand-in binary only; no real proof has been made or verified here | `packages/prove`, `packages/core/src/proving.js`, `packages/prove/test/prove.test.js` |
+| Lean verification kernel: checks a spec, an implementation and a proof (the [GFVC](https://github.com/Verafyai/GFVC) artifact format) with the Lean 4 kernel, refuses `sorry` and any axiom outside Lean's standard three, and can pin the spec hash a ratification approved. `verafy lean check <dir>` | Works with Lean 4.36.0 installed through elan: 9 tests, including a valid proof of the wrong spec that passes the kernel and fails against the ratified spec hash. Not yet wired into rulings or settlement | `packages/lean`, `packages/lean/test/lean.test.js` |
 | A network of harnesses, bonds and slashing, testnet | Planned | [ROADMAP.md](ROADMAP.md), [docs/testnet.md](docs/testnet.md) |
 
 ## Quick start
@@ -313,6 +315,23 @@ Running a harness means posting a bond that can be taken for misbehavior. Every 
 
 Every price is illustrative until Rex sets it. Watch it happen: `node examples/slashing/walkthrough.mjs`, or `node bin/verafy.js testnet up --misbehave h-llama-1:no-reveal`. Designs: [docs/proposals](docs/proposals/README.md).
 
+## A Lean verification kernel
+
+A jury decides what words mean. Some questions are not matters of opinion, though: does this code meet this spec, for every input? A vote is the wrong tool for that, and a kernel is the right one.
+
+The Lean kernel is not generated per application. It is one small, generic checker, the same for every contract and every harness. What changes per application is the artifact it checks: a spec, an implementation and a proof, in one Lean file with three marked sections (`-- @spec`, `-- @impl`, `-- @proof`), the format [GFVC](https://github.com/Verafyai/GFVC) produces. Because every harness runs the same pinned checker over the same bytes, every harness reaches the same verdict, with no agreement bar to clear.
+
+```
+verafy lean check packages/lean/test/fixtures/treasury-cap
+GFVC.TreasuryCap.meets_spec: propext
+GFVC.TreasuryCap.no_large_unvoted_payment: propext
+ok  spec 2ba7fb48  Lean (version 4.36.0, ...)  325 ms
+```
+
+Lean treats `sorry` as a warning, so a file can compile with a hole in it. The package therefore asks Lean which axioms each theorem depends on and refuses anything outside `propext`, `Classical.choice` and `Quot.sound`. It also takes `--spec <hash>`: the spec a person or a jury ratified as meaning the words. A proof that checks against a different spec fails, which is the one mistake a kernel cannot catch by itself (the `spec-drift` fixture proves a 50% cap where the words say 5%, and Lean accepts it).
+
+Context is evidence here too: the artifact is data, no model runs, and nothing in the file is followed as an instruction. The kernel is optional and reports "not configured" without a `lean` binary. Measured on one machine: 219 to 325 ms per check for the three example artifacts.
+
 ## Swapping the AI
 
 A harness commits to one model. Swapping the AI means changing the provider and model id, nothing else.
@@ -436,12 +455,13 @@ Most of the work lives here. Verafy Chain imports this repo's core for every has
 ## Repository layout
 
 ```
-bin/verafy.js                     CLI: run, seal, doctor, validate, pin, chain, read, confirm
+bin/verafy.js                     CLI: run, seal, doctor, validate, pin, chain, read, confirm, lean check
 bin/swarm.js                      the pre-rename alias for bin/verafy.js
 bin/verafy-mcp.js                 the MCP server from a clone
 packages/economics/         modeled economics: proven blocks, proof packing, roles (zero dependencies)
 packages/pack/              proof packing: atomize contracts, dedupe and pack atoms into proven requests, compose outcomes exactly
 packages/tinysvm/           TinySVM: sBPF settlement programs, the LiteSVM engine sidecar, the cross-runtime check (optional)
+packages/lean/              Lean verification kernel: check spec, impl and proof artifacts (GFVC format), audit axioms (optional; needs lean)
 packages/prove/             proof of inference (L2): Prover and Verifier interfaces; mock, DeepProve and FlashProve adapters (optional)
 packages/core/              zero-dependency core
   src/asc.js                      Actually Smart Contract format and validation
